@@ -3,10 +3,10 @@ require("dotenv").config();
 const http = require("http");
 const PORT = process.env.PORT || 3000;
 
-// Railway keep-alive
+// Railway keep alive
 http.createServer((req, res) => {
   res.end("Bot is running");
-}).listen(PORT, () => console.log("Web server running"));
+}).listen(PORT);
 
 const {
   Client,
@@ -59,8 +59,11 @@ async function playSong(guild, song) {
   try {
     const stream = await play.stream(song.url);
     const resource = createAudioResource(stream.stream, {
-      inputType: stream.type
+      inputType: stream.type,
+      inlineVolume: true
     });
+
+    resource.volume.setVolume(queue.volume);
 
     queue.player.play(resource);
 
@@ -69,7 +72,7 @@ async function playSong(guild, song) {
       playSong(guild, queue.songs[0]);
     });
   } catch (err) {
-    console.log("Error playing:", err);
+    console.log("Error:", err);
     queue.songs.shift();
     playSong(guild, queue.songs[0]);
   }
@@ -81,12 +84,12 @@ client.on("messageCreate", async (msg) => {
 
   const logChannel = msg.guild.channels.cache.get(config.logChannel);
 
-  // ===== MESSAGE LOG =====
+  // MESSAGE LOG
   if (logChannel) {
     logChannel.send(`📨 ${msg.author.tag}: ${msg.content}`);
   }
 
-  // ===== LEVEL SYSTEM =====
+  // LEVEL SYSTEM
   const xp = Math.floor(Math.random() * 10) + 5;
   const user = levels.get(msg.author.id) || { xp: 0, level: 0 };
 
@@ -109,16 +112,14 @@ client.on("messageCreate", async (msg) => {
 
   levels.set(msg.author.id, user);
 
-  // ===== PREFIX =====
+  // PREFIX
   if (!msg.content.startsWith(config.prefix)) return;
 
   const args = msg.content.slice(config.prefix.length).trim().split(/ +/);
   const cmd = args.shift().toLowerCase();
 
-  // ===== BASIC =====
-  if (cmd === "ping") return msg.reply("Pong!");
-
   // ===== MUSIC =====
+
   if (cmd === "play") {
     const query = args.join(" ");
     if (!query) return msg.reply("Provide a URL or keywords");
@@ -146,7 +147,8 @@ client.on("messageCreate", async (msg) => {
       queue = {
         connection: null,
         player: createAudioPlayer(),
-        songs: []
+        songs: [],
+        volume: 0.5
       };
       queues.set(msg.guild.id, queue);
     }
@@ -167,7 +169,7 @@ client.on("messageCreate", async (msg) => {
       playSong(msg.guild, queue.songs[0]);
     }
 
-    msg.reply(`Added: ${song.title} 🎶`);
+    msg.reply(`🎶 Added: ${song.title}`);
   }
 
   if (cmd === "skip") {
@@ -189,23 +191,53 @@ client.on("messageCreate", async (msg) => {
 
     msg.reply("⏹ Stopped");
   }
+
+  if (cmd === "queue") {
+    const queue = queues.get(msg.guild.id);
+    if (!queue || queue.songs.length === 0)
+      return msg.reply("Queue is empty");
+
+    const list = queue.songs
+      .map((s, i) => `${i + 1}. ${s.title}`)
+      .join("\n");
+
+    msg.reply(`🎶 Queue:\n${list}`);
+  }
+
+  if (cmd === "volume") {
+    const queue = queues.get(msg.guild.id);
+    if (!queue) return msg.reply("Nothing playing");
+
+    const vol = parseInt(args[0]);
+    if (!vol || vol < 0 || vol > 200)
+      return msg.reply("Volume must be 0-200");
+
+    queue.volume = vol / 100;
+
+    const resource = queue.player.state.resource;
+    if (resource?.volume) {
+      resource.volume.setVolume(queue.volume);
+    }
+
+    msg.reply(`🔊 Volume set to ${vol}%`);
+  }
 });
 
 // ===== LOGGING =====
 
-// Message delete
+// delete
 client.on("messageDelete", msg => {
   const ch = msg.guild?.channels.cache.get(config.logChannel);
   if (ch) ch.send(`❌ Deleted: ${msg.content}`);
 });
 
-// Message edit
+// edit
 client.on("messageUpdate", (o, n) => {
   const ch = n.guild?.channels.cache.get(config.logChannel);
   if (ch) ch.send(`✏️ ${o.content} → ${n.content}`);
 });
 
-// Reaction add/remove
+// reactions
 client.on("messageReactionAdd", (r, u) => {
   const ch = r.message.guild?.channels.cache.get(config.logChannel);
   if (ch) ch.send(`➕ ${u.tag} added reaction: ${r.emoji.name}`);
@@ -216,7 +248,7 @@ client.on("messageReactionRemove", (r, u) => {
   if (ch) ch.send(`➖ ${u.tag} removed reaction: ${r.emoji.name}`);
 });
 
-// Role add/remove logs
+// roles
 client.on("guildMemberUpdate", (oldMember, newMember) => {
   const ch = newMember.guild.channels.cache.get(config.logChannel);
   if (!ch) return;
@@ -225,11 +257,11 @@ client.on("guildMemberUpdate", (oldMember, newMember) => {
   const removed = oldMember.roles.cache.filter(r => !newMember.roles.cache.has(r.id));
 
   added.forEach(role => {
-    ch.send(`➕ Role added to ${newMember.user.tag}: <@&${role.id}> (ID: ${role.id})`);
+    ch.send(`➕ Role added: <@&${role.id}> (ID: ${role.id})`);
   });
 
   removed.forEach(role => {
-    ch.send(`➖ Role removed from ${newMember.user.tag}: <@&${role.id}> (ID: ${role.id})`);
+    ch.send(`➖ Role removed: <@&${role.id}> (ID: ${role.id})`);
   });
 });
 
