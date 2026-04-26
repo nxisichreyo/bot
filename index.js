@@ -1,13 +1,15 @@
 require("dotenv").config();
 
+// ===== FIX FFMPEG =====
+const ffmpeg = require("ffmpeg-static");
+process.env.FFMPEG_PATH = ffmpeg;
+
+// ===== RAILWAY KEEP ALIVE =====
 const http = require("http");
 const PORT = process.env.PORT || 3000;
+http.createServer((req, res) => res.end("Bot running")).listen(PORT);
 
-// Railway keep alive
-http.createServer((req, res) => {
-  res.end("Bot is running");
-}).listen(PORT);
-
+// ===== DISCORD =====
 const {
   Client,
   GatewayIntentBits,
@@ -19,7 +21,9 @@ const {
   joinVoiceChannel,
   createAudioPlayer,
   createAudioResource,
-  AudioPlayerStatus
+  AudioPlayerStatus,
+  entersState,
+  VoiceConnectionStatus
 } = require("@discordjs/voice");
 
 const play = require("play-dl");
@@ -47,7 +51,7 @@ client.once("ready", () => {
   console.log(`Logged in as ${client.user.tag}`);
 });
 
-// ===== MUSIC SYSTEM =====
+// ===== MUSIC PLAYER =====
 async function playSong(guild, song) {
   const queue = queues.get(guild.id);
   if (!song) {
@@ -57,7 +61,10 @@ async function playSong(guild, song) {
   }
 
   try {
-    const stream = await play.stream(song.url);
+    const stream = await play.stream(song.url, {
+      discordPlayerCompatibility: true
+    });
+
     const resource = createAudioResource(stream.stream, {
       inputType: stream.type,
       inlineVolume: true
@@ -71,25 +78,26 @@ async function playSong(guild, song) {
       queue.songs.shift();
       playSong(guild, queue.songs[0]);
     });
+
   } catch (err) {
-    console.log("Error:", err);
+    console.log("Playback error:", err);
     queue.songs.shift();
     playSong(guild, queue.songs[0]);
   }
 }
 
-// ===== EVENTS =====
+// ===== MESSAGE EVENT =====
 client.on("messageCreate", async (msg) => {
   if (!msg.guild || msg.author.bot) return;
 
   const logChannel = msg.guild.channels.cache.get(config.logChannel);
 
-  // MESSAGE LOG
+  // LOG MESSAGE
   if (logChannel) {
     logChannel.send(`📨 ${msg.author.tag}: ${msg.content}`);
   }
 
-  // LEVEL SYSTEM
+  // ===== LEVEL SYSTEM =====
   const xp = Math.floor(Math.random() * 10) + 5;
   const user = levels.get(msg.author.id) || { xp: 0, level: 0 };
 
@@ -118,14 +126,13 @@ client.on("messageCreate", async (msg) => {
   const args = msg.content.slice(config.prefix.length).trim().split(/ +/);
   const cmd = args.shift().toLowerCase();
 
-  // ===== MUSIC =====
-
+  // ===== PLAY =====
   if (cmd === "play") {
     const query = args.join(" ");
-    if (!query) return msg.reply("Provide a URL or keywords");
+    if (!query) return msg.reply("Provide URL or keywords");
 
     const vc = msg.member.voice.channel;
-    if (!vc) return msg.reply("Join a voice channel");
+    if (!vc) return msg.reply("Join voice channel");
 
     let song;
 
@@ -133,7 +140,7 @@ client.on("messageCreate", async (msg) => {
       song = { url: query, title: "Unknown" };
     } else {
       const res = await yts(query);
-      if (!res.videos.length) return msg.reply("No results found");
+      if (!res.videos.length) return msg.reply("No results");
 
       song = {
         url: res.videos[0].url,
@@ -159,8 +166,17 @@ client.on("messageCreate", async (msg) => {
       queue.connection = joinVoiceChannel({
         channelId: vc.id,
         guildId: vc.guild.id,
-        adapterCreator: vc.guild.voiceAdapterCreator
+        adapterCreator: vc.guild.voiceAdapterCreator,
+        selfDeaf: false
       });
+
+      try {
+        await entersState(queue.connection, VoiceConnectionStatus.Ready, 20000);
+      } catch {
+        queue.connection.destroy();
+        queues.delete(msg.guild.id);
+        return msg.reply("Voice connection failed");
+      }
 
       queue.connection.subscribe(queue.player);
     }
@@ -172,6 +188,7 @@ client.on("messageCreate", async (msg) => {
     msg.reply(`🎶 Added: ${song.title}`);
   }
 
+  // ===== SKIP =====
   if (cmd === "skip") {
     const queue = queues.get(msg.guild.id);
     if (!queue) return msg.reply("Nothing playing");
@@ -180,6 +197,7 @@ client.on("messageCreate", async (msg) => {
     msg.reply("⏭ Skipped");
   }
 
+  // ===== STOP =====
   if (cmd === "stop") {
     const queue = queues.get(msg.guild.id);
     if (!queue) return msg.reply("Nothing playing");
@@ -192,10 +210,11 @@ client.on("messageCreate", async (msg) => {
     msg.reply("⏹ Stopped");
   }
 
+  // ===== QUEUE =====
   if (cmd === "queue") {
     const queue = queues.get(msg.guild.id);
     if (!queue || queue.songs.length === 0)
-      return msg.reply("Queue is empty");
+      return msg.reply("Queue empty");
 
     const list = queue.songs
       .map((s, i) => `${i + 1}. ${s.title}`)
@@ -204,13 +223,14 @@ client.on("messageCreate", async (msg) => {
     msg.reply(`🎶 Queue:\n${list}`);
   }
 
+  // ===== VOLUME =====
   if (cmd === "volume") {
     const queue = queues.get(msg.guild.id);
     if (!queue) return msg.reply("Nothing playing");
 
     const vol = parseInt(args[0]);
     if (!vol || vol < 0 || vol > 200)
-      return msg.reply("Volume must be 0-200");
+      return msg.reply("0-200 only");
 
     queue.volume = vol / 100;
 
@@ -219,50 +239,45 @@ client.on("messageCreate", async (msg) => {
       resource.volume.setVolume(queue.volume);
     }
 
-    msg.reply(`🔊 Volume set to ${vol}%`);
+    msg.reply(`🔊 Volume ${vol}%`);
   }
 });
 
 // ===== LOGGING =====
-
-// delete
 client.on("messageDelete", msg => {
   const ch = msg.guild?.channels.cache.get(config.logChannel);
   if (ch) ch.send(`❌ Deleted: ${msg.content}`);
 });
 
-// edit
 client.on("messageUpdate", (o, n) => {
   const ch = n.guild?.channels.cache.get(config.logChannel);
   if (ch) ch.send(`✏️ ${o.content} → ${n.content}`);
 });
 
-// reactions
 client.on("messageReactionAdd", (r, u) => {
   const ch = r.message.guild?.channels.cache.get(config.logChannel);
-  if (ch) ch.send(`➕ ${u.tag} added reaction: ${r.emoji.name}`);
+  if (ch) ch.send(`➕ ${u.tag} reacted: ${r.emoji.name}`);
 });
 
 client.on("messageReactionRemove", (r, u) => {
   const ch = r.message.guild?.channels.cache.get(config.logChannel);
-  if (ch) ch.send(`➖ ${u.tag} removed reaction: ${r.emoji.name}`);
+  if (ch) ch.send(`➖ ${u.tag} removed: ${r.emoji.name}`);
 });
 
-// roles
-client.on("guildMemberUpdate", (oldMember, newMember) => {
-  const ch = newMember.guild.channels.cache.get(config.logChannel);
+client.on("guildMemberUpdate", (oldM, newM) => {
+  const ch = newM.guild.channels.cache.get(config.logChannel);
   if (!ch) return;
 
-  const added = newMember.roles.cache.filter(r => !oldMember.roles.cache.has(r.id));
-  const removed = oldMember.roles.cache.filter(r => !newMember.roles.cache.has(r.id));
+  const added = newM.roles.cache.filter(r => !oldM.roles.cache.has(r.id));
+  const removed = oldM.roles.cache.filter(r => !newM.roles.cache.has(r.id));
 
-  added.forEach(role => {
-    ch.send(`➕ Role added: <@&${role.id}> (ID: ${role.id})`);
-  });
+  added.forEach(role =>
+    ch.send(`➕ Role added: <@&${role.id}> (ID: ${role.id})`)
+  );
 
-  removed.forEach(role => {
-    ch.send(`➖ Role removed: <@&${role.id}> (ID: ${role.id})`);
-  });
+  removed.forEach(role =>
+    ch.send(`➖ Role removed: <@&${role.id}> (ID: ${role.id})`)
+  );
 });
 
 // ===== LOGIN =====
